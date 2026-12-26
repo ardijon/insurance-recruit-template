@@ -83,6 +83,6 @@
 |------|-------|
 | پلتفرم هاست | Netlify |
 | دیتابیس | Turso (aws-eu-west-1) |
-| رمز پنل مدیریت | admin123 |
+| رمز پنل مدیریت | در Secret محیط استقرار نگهداری می‌شود؛ در ریپو نوشته نمی‌شود |
 | ریپو GitHub | ardijon/insurance-recruit-template |
 | Turso DB | insurance-db |
