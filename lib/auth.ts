@@ -1,4 +1,5 @@
 import { selectOne } from "@/lib/db";
+import { isProductionApp } from "@/lib/runtime";
 
 export const SESSION_COOKIE = "admin_session";
 // Double-submit CSRF cookie — must stay readable by JS (httpOnly: false)
@@ -28,6 +29,9 @@ function getEphemeralSecret(): string {
 
 function getSigningKey(): Promise<CryptoKey> {
   let secret = process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD;
+  if (isProductionApp() && (!secret || secret.length < 32)) {
+    throw new Error("SESSION_SECRET is missing or too short in production");
+  }
   if (!secret) {
     console.warn(
       "[auth] SESSION_SECRET and ADMIN_PASSWORD are both unset — using an ephemeral, " +

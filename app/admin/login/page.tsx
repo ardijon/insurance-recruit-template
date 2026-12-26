@@ -8,6 +8,7 @@ type Mode = "login" | "request" | "reset";
 export default function AdminLoginPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [code, setCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -79,6 +80,9 @@ export default function AdminLoginPage() {
     if (mode === "reset") {
       body.reset_code = code.trim();
       body.new_password = password;
+    } else if (!passwordSet) {
+      body.password = password;
+      body.new_password = newPassword;
     } else {
       body.password = password;
     }
@@ -138,7 +142,7 @@ export default function AdminLoginPage() {
     : mode === "reset"
       ? "کد تأیید تلگرام را وارد کرده و رمز عبور جدید خود را بنویسید"
       : isSetting
-        ? "برای شروع، رمز عبور مدیریتی خود را تعیین کنید"
+        ? "رمز بازیابی را وارد کنید و رمز عبور مدیریتی خود را تعیین کنید"
         : "رمز عبور خود را وارد کنید";
 
   return (
@@ -215,7 +219,7 @@ export default function AdminLoginPage() {
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isRecover ? "رمز عبور جدید" : "رمز عبور"}
+                    placeholder={isRecover ? "رمز عبور جدید" : isSetting ? "رمز بازیابی" : "رمز عبور"}
                     autoFocus={mode !== "reset"}
                     className="w-full rounded-lg border border-border bg-bg-base text-text-primary px-4 py-2.5 pe-10 focus:outline-none focus:ring-2 focus:ring-brand-cta text-center"
                   />
@@ -239,6 +243,18 @@ export default function AdminLoginPage() {
                       </svg>
                     )}
                   </button>
+                </div>
+              )}
+
+              {isSetting && (
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="رمز عبور جدید مدیریت"
+                    className="w-full rounded-lg border border-border bg-bg-base text-text-primary px-4 py-2.5 pe-10 focus:outline-none focus:ring-2 focus:ring-brand-cta text-center"
+                  />
                 </div>
               )}
 
@@ -278,7 +294,7 @@ export default function AdminLoginPage() {
               {mode !== "request" && (
                 <button
                   type="submit"
-                  disabled={loading || !password || (isRecover && (!confirm || !code)) || checking}
+                  disabled={loading || !password || (isSetting && !newPassword) || (isRecover && (!confirm || !code)) || checking}
                   className="w-full rounded-lg bg-brand-cta px-4 py-2.5 text-sm font-medium text-cta-contrast transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   {loading

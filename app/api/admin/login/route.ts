@@ -3,9 +3,22 @@ import { createSessionValue, SESSION_COOKIE, CSRF_COOKIE, CSRF_MAX_AGE, newCsrfT
 import { checkRateLimit, getRateLimitKey, resetRateLimit } from "@/lib/rate-limit";
 import { ensureSchema } from "@/lib/db";
 import { isDemoMode } from "@/lib/demo";
+import { productionConfigErrors } from "@/lib/runtime";
 import { consumeResetCode } from "@/lib/reset-code";
 
+function configErrorResponse() {
+  const errors = productionConfigErrors();
+  if (errors.length === 0) return null;
+  console.error("[runtime] production configuration incomplete:", errors.join("; "));
+  return NextResponse.json(
+    { error: "سایت هنوز کامل نصب نشده است" },
+    { status: 503 },
+  );
+}
+
 export async function GET(request: NextRequest) {
+  const configError = configErrorResponse();
+  if (configError) return configError;
   // Avoid leaking "is a password configured?" state to unauthenticated
   // clients without any throttling. Reuse the login rate-limit bucket.
 
@@ -29,6 +42,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const configError = configErrorResponse();
+  if (configError) return configError;
   const demo = isDemoMode();
   const rlKey = getRateLimitKey(request);
 
@@ -87,8 +102,16 @@ export async function POST(request: NextRequest) {
     }
     await setPassword(newPassword);
   } else if (!passwordConfigured) {
-    // First login: no password set yet → set it now.
-    const newPassword = body.new_password ?? body.password ?? "";
+    // First login: setting the first password requires the recovery
+    // password (ADMIN_PASSWORD secret) so a stranger who reaches a fresh
+    // site first cannot claim it.
+    const newPassword = body.new_password ?? "";
+    if (!body.password || !(await verifyPassword(body.password))) {
+      return NextResponse.json(
+        { error: "رمز بازیابی نادرست است" },
+        { status: 401 },
+      );
+    }
     if (newPassword.length < 6) {
       return NextResponse.json(
         { error: "رمز عبور باید حداقل ۶ کاراکتر باشد" },

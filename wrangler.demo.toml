@@ -1,0 +1,20 @@
+name = "insurance-recruit-template"
+main = ".open-next/worker.js"
+compatibility_date = "2025-08-16"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = ".open-next/assets"
+binding = "ASSETS"
+
+# Public demo only: sample data, open admin, no real database/secrets.
+# Never use this config for a buyer site.
+[vars]
+APP_ENV = "demo"
+DEMO_MODE = "true"
+DEMO_OPEN_ADMIN = "true"
+
+[build]
+# فقط در دیپلوی دمو مبهم‌سازی اجرا می‌شود؛ دیپلوی خریداران build استاندارد می‌گیرند.
+command = "npx @opennextjs/cloudflare build && node scripts/obfuscate-demo.mjs"

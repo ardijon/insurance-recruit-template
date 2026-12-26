@@ -124,6 +124,7 @@ directory = "$PROJECT_DIR/.open-next/assets"
 binding = "ASSETS"
 
 [vars]
+APP_ENV = "production"
 DEMO_MODE = "false"
 APP_VERSION = "$APP_VERSION"$UPDATE_VARS
 

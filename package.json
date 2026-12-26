@@ -13,7 +13,7 @@
     "cf:build": "npx @opennextjs/cloudflare build",
     "cf:dev": "npx wrangler dev",
     "cf:deploy": "npx wrangler deploy",
-    "cf:deploy:demo": "npx @opennextjs/cloudflare build && node scripts/obfuscate-demo.mjs && npx wrangler deploy"
+    "cf:deploy:demo": "npx @opennextjs/cloudflare build && node scripts/obfuscate-demo.mjs && npx wrangler deploy --config wrangler.demo.toml"
   },
   "dependencies": {
     "next": "16.2.11",

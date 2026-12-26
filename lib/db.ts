@@ -9,6 +9,7 @@
 
 import type { Client } from "@libsql/client";
 import { SCHEMA_STATEMENTS } from "./schema";
+import { assertProductionConfig, isDemoApp, isProductionApp } from "./runtime";
 
 // ---------------------------------------------------------------------------
 // D1 client (Cloudflare Workers production)
@@ -33,6 +34,16 @@ async function getD1(): Promise<D1Database | null> {
     return db ?? null;
   } catch {
     return null;
+  }
+}
+
+async function isCloudflareWorker(): Promise<boolean> {
+  try {
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const ctx = getCloudflareContext({ async: false });
+    return !!ctx?.env;
+  } catch {
+    return false;
   }
 }
 
@@ -295,6 +306,7 @@ export async function updateSortOrders(
 let schemaReady = false;
 
 export async function ensureSchema(): Promise<void> {
+  assertProductionConfig();
   if (schemaReady) return;
   schemaReady = true;
 
@@ -307,6 +319,9 @@ export async function ensureSchema(): Promise<void> {
       await runD1(sql);
     }
     await migrateDbD1();
+  } else if (isProductionApp() && (await isCloudflareWorker()) && !isTurso()) {
+    schemaReady = false;
+    throw new Error("Production database binding DB is not configured");
   } else if (isTurso()) {
     const client = await getTursoClient();
     await client.executeMultiple(schemaAsScript);
@@ -323,7 +338,7 @@ export async function ensureSchema(): Promise<void> {
 
   // Seed default sample data ONLY in demo/test mode. Production deployments
   // must start completely empty so each customer populates their own data.
-  if (process.env.DEMO_MODE === "true" || process.env.SEED_SAMPLE_DATA === "true") {
+  if (isDemoApp() || (!isProductionApp() && process.env.SEED_SAMPLE_DATA === "true")) {
     const { seedIfEmpty } = await import("@/lib/seed");
     await seedIfEmpty();
   }

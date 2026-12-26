@@ -8,20 +8,10 @@
 // با رفرش یا دکمه‌ی «بازنشانی دمو» داده به حالت اولیه برمی‌گرده.
 
 import mockData from "./mockApplicants.json";
+import { isDemoApp } from "./runtime";
 
 export function isDemoMode(): boolean {
-  const isProduction = process.env.NODE_ENV === "production";
-  const demoMode = process.env.DEMO_MODE === "true";
-
-  if (isProduction) {
-    // Check if this is a demo deployment (Cloudflare Workers)
-    const isDemoSite = !!(
-      process.env.DEMO_MODE === "true"                             // Cloudflare Workers (wrangler.toml [vars])
-    );
-    return demoMode && isDemoSite;
-  }
-
-  return demoMode;
+  return isDemoApp();
 }
 
 const STORAGE_KEY = "tavana_demo_applicants_v1";

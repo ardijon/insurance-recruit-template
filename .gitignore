@@ -89,6 +89,7 @@ graphify-out/cache/ast/
 
 # per-client deploy configs (contain SESSION_SECRET/ADMIN_PASSWORD) + deploy logs (may contain tokens)
 wrangler.*.toml
+!wrangler.demo.toml
 deploy-*.txt
 err.txt
 
