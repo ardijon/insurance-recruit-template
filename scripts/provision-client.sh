@@ -2,9 +2,11 @@
 # provision-client.sh — one-command sale: create + configure + deploy a buyer site.
 #
 # Usage:
-#   ./scripts/provision-client.sh --slug <slug> --domain <domain> \
-#       --admin-password 'S3cret!' [--hosting cloudflare|vercel|vps|shared] \
-#       [--cf-token CF_TOKEN] [--org tavana-clients]
+#   TAVANA_ADMIN_PASSWORD=... CLOUDFLARE_API_TOKEN=... \
+#     ./scripts/provision-client.sh --slug <slug> --domain <domain> \
+#       [--hosting cloudflare|vercel|vps|shared] [--org tavana-clients]
+#   The admin password may also be typed at a hidden prompt. Secrets are
+#   never accepted as command-line arguments (shell history / process list).
 #
 # What it does:
 #   1. Creates org repo from the template (private) + topic tavana-client.
@@ -14,7 +16,10 @@
 #   5. Triggers initial deploy (push or workflow_dispatch) and prints a summary.
 #
 # Notes:
-#   - Never commit a token. Pass via --cf-token or CLOUDFLARE_API_TOKEN env.
+#   - Never commit a secret. The buyer wrangler.toml contains only public
+#     config; ADMIN_PASSWORD / SESSION_SECRET live in GitHub Secrets and are
+#     copied to Worker secrets by .github/workflows/deploy.yml.
+#   - Pass the Cloudflare token via CLOUDFLARE_API_TOKEN env only.
 #   - Bash + gh + node required. Run from the project root.
 #   - gheshlaghi.ir is a legacy exception — this script never touches it.
 set -euo pipefail
@@ -23,7 +28,7 @@ TEMPLATE_REPO="ardijon/insurance-recruit-template"
 ORG="tavana-clients"
 SLUG=""
 DOMAIN=""
-ADMIN_PASSWORD=""
+ADMIN_PASSWORD="${TAVANA_ADMIN_PASSWORD:-}"
 HOSTING="cloudflare"
 CF_TOKEN="${CLOUDFLARE_API_TOKEN:-}"
 
@@ -31,9 +36,9 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --slug) SLUG="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
-    --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
+    --admin-password|--cf-token)
+      echo "ERROR: $1 is no longer accepted (secrets must not appear in shell history or the process list). Use TAVANA_ADMIN_PASSWORD / CLOUDFLARE_API_TOKEN env, or the hidden prompt." >&2; exit 1 ;;
     --hosting) HOSTING="$2"; shift 2 ;;
-    --cf-token) CF_TOKEN="$2"; shift 2 ;;
     --org) ORG="$2"; shift 2 ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -42,7 +47,13 @@ done
 
 [[ -z "$SLUG" ]] && { echo "ERROR: --slug is required (e.g. buyer-ahmadi)." >&2; exit 1; }
 [[ -z "$DOMAIN" ]] && { echo "ERROR: --domain is required (e.g. ahmadi.ir)." >&2; exit 1; }
-[[ -z "$ADMIN_PASSWORD" ]] && { echo "ERROR: --admin-password is required." >&2; exit 1; }
+if [[ -z "$ADMIN_PASSWORD" ]]; then
+  if [[ -t 0 ]]; then
+    read -r -s -p "Admin password for the buyer site: " ADMIN_PASSWORD; echo
+  else
+    echo "ERROR: set TAVANA_ADMIN_PASSWORD (or run interactively for a hidden prompt)." >&2; exit 1
+  fi
+fi
 (( ${#ADMIN_PASSWORD} < 8 )) && { echo "ERROR: admin password must be >= 8 chars." >&2; exit 1; }
 case "$HOSTING" in
   cloudflare|vercel|vps|shared) ;;
@@ -57,23 +68,23 @@ gh api "repos/$REPO/topics" -X PUT -f 'names[]=tavana-client' --silent
 echo "    topic tavana-client added"
 
 echo "==> 2/5 setting repo secrets…"
-gh secret set ADMIN_PASSWORD -R "$REPO" --body "$ADMIN_PASSWORD" >/dev/null
+printf %s "$ADMIN_PASSWORD" | gh secret set ADMIN_PASSWORD -R "$REPO" >/dev/null
 SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
-gh secret set SESSION_SECRET -R "$REPO" --body "$SESSION_SECRET" >/dev/null
+printf %s "$SESSION_SECRET" | gh secret set SESSION_SECRET -R "$REPO" >/dev/null
 echo "    ADMIN_PASSWORD + SESSION_SECRET set"
 if [[ "$HOSTING" == "cloudflare" ]]; then
   if [[ -n "$CF_TOKEN" ]]; then
     export CLOUDFLARE_API_TOKEN="$CF_TOKEN"
     ACCOUNT_ID="$(node ./node_modules/wrangler/bin/wrangler.js whoami 2>/dev/null | grep -a -oE '[0-9a-f]{32}' | head -1 || true)"
     if [[ -n "$ACCOUNT_ID" ]]; then
-      gh secret set CLOUDFLARE_API_TOKEN -R "$REPO" --body "$CF_TOKEN" >/dev/null
-      gh secret set CLOUDFLARE_ACCOUNT_ID -R "$REPO" --body "$ACCOUNT_ID" >/dev/null
+      printf %s "$CF_TOKEN" | gh secret set CLOUDFLARE_API_TOKEN -R "$REPO" >/dev/null
+      printf %s "$ACCOUNT_ID" | gh secret set CLOUDFLARE_ACCOUNT_ID -R "$REPO" >/dev/null
       echo "    CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID set"
     else
       echo "    WARN: CF token invalid — skipping CLOUDFLARE_* secrets (set them manually later)."
     fi
   else
-    echo "    TODO: set CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID on $REPO (no --cf-token given)."
+    echo "    TODO: set CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID on $REPO (CLOUDFLARE_API_TOKEN env was not given)."
   fi
 fi
 
@@ -113,8 +124,6 @@ binding = "ASSETS"
 
 [vars]
 DEMO_MODE = "false"
-ADMIN_PASSWORD = "$ADMIN_PASSWORD"
-SESSION_SECRET = "$SESSION_SECRET"
 APP_VERSION = "$APP_VERSION"
 UPDATE_CHANGELOG_URL = "https://raw.githubusercontent.com/tavana-clients/releases/main/releases.json"
 
@@ -134,6 +143,15 @@ zone_name = "$DOMAIN"
 [build]
 command = "npx @opennextjs/cloudflare build"
 EOF
+# Fail closed: no secret value (or secret name) may reach the buyer repo.
+for secret_value in "$ADMIN_PASSWORD" "$SESSION_SECRET" "$CF_TOKEN"; do
+  if [[ -n "$secret_value" ]] && grep -qF -- "$secret_value" wrangler.toml; then
+    echo "ERROR: generated wrangler.toml contains a secret value — refusing to commit." >&2; exit 1
+  fi
+done
+if grep -qE '^(ADMIN_PASSWORD|SESSION_SECRET)[[:space:]]*=' wrangler.toml; then
+  echo "ERROR: generated wrangler.toml declares a secret var — refusing to commit." >&2; exit 1
+fi
 git add wrangler.toml
 git -c user.name="provision-bot" -c user.email="bot@users.noreply.github.com" commit -m "provision: buyer config for $DOMAIN" --quiet
 git push origin HEAD --quiet

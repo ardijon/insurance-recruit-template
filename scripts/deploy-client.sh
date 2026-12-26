@@ -2,26 +2,34 @@
 # deploy-client.sh — deploy one customer's site to THEIR Cloudflare account.
 #
 # Usage:
-#   ./scripts/deploy-client.sh --token CF_TOKEN --domain example.ir \
-#       --admin-password 'S3cret!' [--worker NAME] [--db NAME] [--skip-dns] \
+#   CLOUDFLARE_API_TOKEN=... [TAVANA_ADMIN_PASSWORD=...] \
+#     ./scripts/deploy-client.sh --domain example.ir \
+#       [--worker NAME] [--db NAME] [--skip-dns] [--rotate-session-secret] \
 #       [--changelog-url URL] [--deploy-hook-url URL]
+#   Secrets are never accepted as command-line arguments. The admin
+#   password is only needed on first install (or to rotate the recovery
+#   password); later redeploys keep the existing Worker secrets.
 #
 # What it does:
 #   1. Validates inputs + verifies the token (whoami).
 #   2. Creates (or reuses) a D1 database for this customer.
-#   3. Writes a per-client wrangler.<worker>.toml (project wrangler.toml untouched).
-#   4. Deploys the Worker (OpenNext build runs via wrangler [build] command).
+#   3. Writes a temporary per-client config OUTSIDE the project (public
+#      config only, no secrets) and deletes it when done.
+#   4. Deploys the Worker, then sets ADMIN_PASSWORD / SESSION_SECRET as
+#      Worker secrets only when missing (or on explicit rotation).
 #   5. Ensures apex A + www CNAME records exist (proxied) unless --skip-dns.
 #   6. Smoke-tests the workers.dev URL and prints a delivery summary.
 #
 # Notes:
-#   - Never commit a token. Pass it via --token or CLOUDFLARE_API_TOKEN env.
+#   - Never commit a secret. Pass the token via CLOUDFLARE_API_TOKEN env
+#     and the admin password via TAVANA_ADMIN_PASSWORD env or hidden prompt.
 #   - Bash + node + npx wrangler required. Run from the project root.
 set -euo pipefail
 
 TOKEN="${CLOUDFLARE_API_TOKEN:-}"
 DOMAIN=""
-ADMIN_PASSWORD=""
+ADMIN_PASSWORD="${TAVANA_ADMIN_PASSWORD:-}"
+ROTATE_SESSION_SECRET=0
 WORKER=""
 DB=""
 SKIP_DNS=0
@@ -30,9 +38,10 @@ DEPLOY_HOOK_URL=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --token) TOKEN="$2"; shift 2 ;;
+    --token|--admin-password)
+      echo "ERROR: $1 is no longer accepted (secrets must not appear in shell history or the process list). Use CLOUDFLARE_API_TOKEN / TAVANA_ADMIN_PASSWORD env, or the hidden prompt." >&2; exit 1 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
-    --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
+    --rotate-session-secret) ROTATE_SESSION_SECRET=1; shift ;;
     --worker) WORKER="$2"; shift 2 ;;
     --db) DB="$2"; shift 2 ;;
     --changelog-url) CHANGELOG_URL="$2"; shift 2 ;;
@@ -43,10 +52,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -z "$TOKEN" ]] && { echo "ERROR: --token (or CLOUDFLARE_API_TOKEN) is required." >&2; exit 1; }
-[[ -z "$DOMAIN" ]] && { echo "ERROR: --domain is required (e.g. gheshlaghi.ir)." >&2; exit 1; }
-[[ -z "$ADMIN_PASSWORD" ]] && { echo "ERROR: --admin-password is required." >&2; exit 1; }
-(( ${#ADMIN_PASSWORD} < 8 )) && { echo "ERROR: admin password must be >= 8 chars." >&2; exit 1; }
+[[ -z "$TOKEN" ]] && { echo "ERROR: CLOUDFLARE_API_TOKEN env is required." >&2; exit 1; }
+[[ -z "$DOMAIN" ]] && { echo "ERROR: --domain is required (e.g. example.ir)." >&2; exit 1; }
+if [[ -n "$ADMIN_PASSWORD" ]] && (( ${#ADMIN_PASSWORD} < 8 )); then
+  echo "ERROR: admin password must be >= 8 chars." >&2; exit 1
+fi
 
 SLUG="$(echo "$DOMAIN" | sed 's/\.[^.]*$//' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-')"
 WORKER="${WORKER:-manager-${SLUG}}"
@@ -71,8 +81,27 @@ else
   echo "    reused:  $DB_ID"
 fi
 
-echo "==> 3/6 writing per-client config wrangler.${WORKER}.toml…"
-SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+# Existing Worker secrets (names only). A missing Worker lists as none.
+EXISTING_SECRETS="$($W secret list --name "$WORKER" 2>/dev/null || echo '[]')"
+has_secret() { printf %s "$EXISTING_SECRETS" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const a=JSON.parse(s);process.exit(Array.isArray(a)&&a.some(x=>x&&x.name===process.argv[1])?0:1)}catch{process.exit(1)}})" "$1"; }
+if ! has_secret ADMIN_PASSWORD && [[ -z "$ADMIN_PASSWORD" ]]; then
+  if [[ -t 0 ]]; then
+    read -r -s -p "Admin password for the new site: " ADMIN_PASSWORD; echo
+    (( ${#ADMIN_PASSWORD} < 8 )) && { echo "ERROR: admin password must be >= 8 chars." >&2; exit 1; }
+  else
+    echo "ERROR: first install needs TAVANA_ADMIN_PASSWORD (no ADMIN_PASSWORD Worker secret exists yet)." >&2; exit 1
+  fi
+fi
+
+echo "==> 3/6 writing temporary per-client config (outside the project)…"
+PROJECT_DIR="$PWD"
+TMPDIR_WORK="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_WORK"' EXIT
+CONFIG="$TMPDIR_WORK/wrangler.${WORKER}.toml"
+SESSION_SECRET=""
+if [[ "$ROTATE_SESSION_SECRET" -eq 1 ]] || ! has_secret SESSION_SECRET; then
+  SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+fi
 APP_VERSION="$(node -p "require('./package.json').version")"
 UPDATE_VARS=""
 [[ -n "$CHANGELOG_URL" ]] && UPDATE_VARS="${UPDATE_VARS}
@@ -81,22 +110,21 @@ UPDATE_CHANGELOG_URL = \"$CHANGELOG_URL\""
 UPDATE_DEPLOY_HOOK_URL = \"$DEPLOY_HOOK_URL\""
 # releases.json must exist at build time — it is bundled into every install.
 (npm run changelog >/dev/null 2>&1 || true)
-cat > "wrangler.${WORKER}.toml" <<EOF
-# Auto-generated by scripts/deploy-client.sh for $DOMAIN — do not commit.
+cat > "$CONFIG" <<EOF
+# Temporary config generated by scripts/deploy-client.sh for $DOMAIN.
+# Public config only — secrets are Worker secrets, never written here.
 name = "$WORKER"
-main = ".open-next/worker.js"
+main = "$PROJECT_DIR/.open-next/worker.js"
 compatibility_date = "2025-08-16"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
 [assets]
-directory = ".open-next/assets"
+directory = "$PROJECT_DIR/.open-next/assets"
 binding = "ASSETS"
 
 [vars]
 DEMO_MODE = "false"
-SESSION_SECRET = "$SESSION_SECRET"
-ADMIN_PASSWORD = "$ADMIN_PASSWORD"
 APP_VERSION = "$APP_VERSION"$UPDATE_VARS
 
 [[d1_databases]]
@@ -113,11 +141,25 @@ pattern = "www.$DOMAIN/*"
 zone_name = "$DOMAIN"
 
 [build]
-command = "npx @opennextjs/cloudflare build"
+command = "cd \"$PROJECT_DIR\" && npx @opennextjs/cloudflare build"
 EOF
 
+for secret_value in "$ADMIN_PASSWORD" "$SESSION_SECRET" "$TOKEN"; do
+  if [[ -n "$secret_value" ]] && grep -qF -- "$secret_value" "$CONFIG"; then
+    echo "ERROR: generated config contains a secret value — refusing to deploy." >&2; exit 1
+  fi
+done
+
 echo "==> 4/6 deploying worker '$WORKER'… (takes a few minutes)"
-$W deploy --config "wrangler.${WORKER}.toml" 2>&1 | tail -8
+$W deploy --config "$CONFIG" 2>&1 | tail -8
+if [[ -n "$ADMIN_PASSWORD" ]]; then
+  printf %s "$ADMIN_PASSWORD" | $W secret put ADMIN_PASSWORD --name "$WORKER" >/dev/null
+  echo "    ADMIN_PASSWORD Worker secret set"
+fi
+if [[ -n "$SESSION_SECRET" ]]; then
+  printf %s "$SESSION_SECRET" | $W secret put SESSION_SECRET --name "$WORKER" >/dev/null
+  echo "    SESSION_SECRET Worker secret set (existing sessions invalidated if this was a rotation)"
+fi
 
 if [[ "$SKIP_DNS" -eq 0 ]]; then
   echo "==> 5/6 ensuring DNS records (apex A + www CNAME, proxied)…"
@@ -135,7 +177,7 @@ else
 fi
 
 echo "==> 6/6 smoke test…"
-WORKERS_URL="$($W deployments list --config "wrangler.${WORKER}.toml" 2>/dev/null | grep -a -oE 'https://[a-z0-9.-]+\.workers\.dev' | head -1 || true)"
+WORKERS_URL="$($W deployments list --config "$CONFIG" 2>/dev/null | grep -a -oE 'https://[a-z0-9.-]+\.workers\.dev' | head -1 || true)"
 if [[ -n "$WORKERS_URL" ]]; then
   CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$WORKERS_URL/" || echo 000)"
   echo "    $WORKERS_URL -> HTTP $CODE"
@@ -149,9 +191,9 @@ echo "Site:      https://$DOMAIN  (DNS may take up to a few hours)"
 echo "Admin:     https://$DOMAIN/admin  (password set by client)"
 echo "Worker:    $WORKER"
 echo "D1:        $DB ($DB_ID)"
-echo "Config:    wrangler.${WORKER}.toml  (keep for redeploys; never commit)"
+echo "Config:    temporary, deleted on exit (re-run this script to redeploy)"
 if [[ -z "$CHANGELOG_URL" || -z "$DEPLOY_HOOK_URL" ]]; then
-  echo "TODO: set missing update vars in wrangler.${WORKER}.toml [vars]:"
+  echo "TODO: pass the missing update vars on the next run:"
   [[ -z "$CHANGELOG_URL" ]] && echo "  UPDATE_CHANGELOG_URL = \"https://<RELEASES_REPO raw>/releases.json (public releases feed)\""
   [[ -z "$DEPLOY_HOOK_URL" ]] && echo "  UPDATE_DEPLOY_HOOK_URL = \"<hosting redeploy hook for $DOMAIN>\""
   echo "  (or re-run with --changelog-url / --deploy-hook-url)"

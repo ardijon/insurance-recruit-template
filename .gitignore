@@ -91,3 +91,5 @@ graphify-out/cache/ast/
 wrangler.*.toml
 deploy-*.txt
 err.txt
+
+.dev.vars*
